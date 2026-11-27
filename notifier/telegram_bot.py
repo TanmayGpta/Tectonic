@@ -21,6 +21,7 @@ def github_pr_action(action, pr_number):
     repo, token = os.getenv("GITHUB_REPO"), os.getenv("GITHUB_TOKEN")
     if not repo or not token:
         return False, "GITHUB_REPO / GITHUB_TOKEN not configured on the bot host."
+    repo = repo.replace("https://github.com/", "").replace("http://github.com/", "").strip("/").removesuffix(".git")
     url = GITHUB_API.format(repo=repo, number=pr_number)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     try:

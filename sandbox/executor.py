@@ -16,6 +16,35 @@ def check_terraform_semantics(tf_code: str) -> tuple:
             f"   on main.tf: found scalar definition `{val}`.\n"
             f"   Fix: Wrap CIDR block in brackets: cidr_blocks = [\"{scalar_cidr.group(1)}\"]"
         )
+
+    # Check for scalar string assigned to vpc_zone_identifier in aws_autoscaling_group
+    scalar_vpc_zone = re.search(r'vpc_zone_identifier\s*=\s*"([^"]+)"', tf_code)
+    if scalar_vpc_zone:
+        val = scalar_vpc_zone.group(0)
+        return False, (
+            f"Error: Inappropriate value for attribute \"vpc_zone_identifier\": list of string required.\n"
+            f"   on main.tf: found scalar definition `{val}`.\n"
+            f"   Fix: Wrap subnet ID in brackets: vpc_zone_identifier = [\"{scalar_vpc_zone.group(1)}\"]"
+        )
+
+    # Check aws_autoscaling_group capacity invariants (min_size <= desired_capacity <= max_size)
+    min_m = re.search(r'\bmin_size\s*=\s*(\d+)', tf_code)
+    max_m = re.search(r'\bmax_size\s*=\s*(\d+)', tf_code)
+    des_m = re.search(r'\bdesired_capacity\s*=\s*(\d+)', tf_code)
+    if min_m and max_m:
+        min_v, max_v = int(min_m.group(1)), int(max_m.group(1))
+        if min_v > max_v:
+            return False, (
+                f"Error: Invalid aws_autoscaling_group bounds: min_size ({min_v}) cannot exceed max_size ({max_v}).\n"
+                f"   Fix: Ensure min_size <= max_size (e.g., min_size = 1, max_size = {max(min_v, max_v)})."
+            )
+        if des_m:
+            des_v = int(des_m.group(1))
+            if des_v < min_v or des_v > max_v:
+                return False, (
+                    f"Error: Invalid aws_autoscaling_group desired_capacity ({des_v}): "
+                    f"must satisfy min_size ({min_v}) <= desired_capacity <= max_size ({max_v})."
+                )
     return True, ""
 
 def validate_terraform(tf_code: str) -> dict:

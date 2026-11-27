@@ -122,3 +122,38 @@ resource "aws_instance" "web_server" {
 }
 ```
 Notice that `vpc_security_group_ids` must always be a list of security group IDs.
+
+## 5. AWS Auto Scaling Groups & Target Tracking Policies
+CRITICAL CAPACITY & TYPE CONSTRAINTS:
+1. In `aws_autoscaling_group`, `min_size` MUST be less than or equal to `max_size`, and `desired_capacity` MUST fall within `[min_size, max_size]`.
+2. `vpc_zone_identifier` MUST be a list of subnet IDs (`list(string)`), never a bare string.
+3. Target tracking scaling policies (`aws_autoscaling_policy`) must specify `policy_type = "TargetTrackingScaling"` with a `target_tracking_configuration` block.
+
+Example of valid Auto Scaling Group and CPU Scaling Policy:
+```hcl
+resource "aws_autoscaling_group" "web_asg" {
+  name                = "tectonic-web-asg"
+  min_size            = 1
+  max_size            = 4
+  desired_capacity    = 2
+  vpc_zone_identifier = [aws_subnet.public_subnet.id]
+
+  launch_template {
+    id      = aws_launch_template.web_lt.id
+    version = "$Latest"
+  }
+}
+
+resource "aws_autoscaling_policy" "cpu_scale_policy" {
+  name                   = "tectonic-cpu-target-tracking"
+  autoscaling_group_name = aws_autoscaling_group.web_asg.name
+  policy_type            = "TargetTrackingScaling"
+
+  target_tracking_configuration {
+    predefined_metric_specification {
+      predefined_metric_type = "ASGAverageCPUUtilization"
+    }
+    target_value = 70.0
+  }
+}
+```

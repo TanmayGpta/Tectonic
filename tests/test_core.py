@@ -36,3 +36,19 @@ def test_terraform_semantics_requires_cidr_blocks_list():
     ok, err = check_terraform_semantics('cidr_blocks = ["0.0.0.0/0"]')
     assert ok is True
     assert err == ""
+
+
+def test_terraform_semantics_checks_autoscaling_bounds_and_vpc_zone():
+    ok, err = check_terraform_semantics('min_size = 5\nmax_size = 2\ndesired_capacity = 3')
+    assert ok is False
+    assert "min_size" in err
+
+    ok, err = check_terraform_semantics('vpc_zone_identifier = "subnet-123"')
+    assert ok is False
+    assert "vpc_zone_identifier" in err
+
+    ok, err = check_terraform_semantics(
+        'min_size = 1\nmax_size = 4\ndesired_capacity = 2\nvpc_zone_identifier = ["subnet-123"]'
+    )
+    assert ok is True
+    assert err == ""

@@ -58,7 +58,7 @@ def iac_kind(target_file: str) -> str:
 def split_model(model_choice: str) -> tuple:
     """'groq:qwen/qwen3' -> ('groq', 'qwen/qwen3'); bare names are Ollama."""
     provider, sep, model = (model_choice or "").partition(":")
-    if sep and provider in ("ollama", "groq", "nvidia"):
+    if sep and provider in ("ollama", "groq", "nvidia", "freellmapi"):
         return provider, model.strip()
     return "ollama", (model_choice or "").strip()
 

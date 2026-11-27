@@ -48,3 +48,9 @@ tectonic_summary.json
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Next.js frontend & runtime ops state
+frontend/node_modules/
+frontend/.next/
+scaling/autoscaler_state.json
+.tectonic_run/
