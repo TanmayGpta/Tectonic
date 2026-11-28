@@ -18,10 +18,12 @@ import {
   API_BASE,
   AVAILABLE_MODELS,
   apiFetch,
+  type GraphSliceMetrics,
   type PresetItem,
   type RemediateResponse,
   type TerminalLine,
 } from "@/lib/api";
+import { IacDependencyGraph, type GraphVisualPhase } from "./IacDependencyGraph";
 
 interface LiveNodeState {
   node: string;
@@ -154,6 +156,9 @@ export function RepairStudio() {
   const [animatedModalLines, setAnimatedModalLines] = useState<TerminalLine[]>([]);
   const [autoCmdAnimating, setAutoCmdAnimating] = useState(false);
   const [cmdModalOpen, setCmdModalOpen] = useState(false);
+  const [graphMetrics, setGraphMetrics] = useState<GraphSliceMetrics | null>(null);
+  const [graphHops, setGraphHops] = useState<number>(99);
+  const [graphPhase, setGraphPhase] = useState<GraphVisualPhase>("idle");
   const [errMsg, setErrMsg] = useState<string | null>(null);
   const [prStatus, setPrStatus] = useState<string | null>(null);
 
@@ -162,13 +167,24 @@ export function RepairStudio() {
       .then((data) => {
         setPresets(data.presets);
         if (data.presets.length > 0) {
-          applyPreset(data.presets[2] || data.presets[0]);
+          const graphPreset = data.presets.find((p) => p.id === "terraform_prod_vpc_asg");
+          applyPreset(graphPreset || data.presets[0]);
         }
       })
       .catch(() => {
         setErrMsg("Control plane (:8001) offline. Run `./start_tectonic.sh` in Ubuntu WSL.");
       });
   }, []);
+
+  function previewGraph(c: string, err: string, tf: string, hops = 99) {
+    setGraphHops(hops);
+    apiFetch<GraphSliceMetrics>("/api/graph/analyze", {
+      method: "POST",
+      body: JSON.stringify({ code: c, error_logs: err, target_file: tf, max_hops: hops }),
+    })
+      .then((gm) => setGraphMetrics(gm))
+      .catch(() => setGraphMetrics(null));
+  }
 
   function applyPreset(p: PresetItem) {
     setSelectedId(p.id);
@@ -183,6 +199,9 @@ export function RepairStudio() {
     setSandboxImage(
       p.target_file.endsWith(".tf") ? "hashicorp/terraform:latest" : "docker/compose:1.29.2"
     );
+    setGraphPhase("idle");
+    // Start in neutral Full topology view before clicking Run
+    previewGraph(p.code, p.error_logs, p.target_file, 99);
   }
 
   function updateNode(name: string, patch: Partial<LiveNodeState>) {
@@ -215,6 +234,9 @@ export function RepairStudio() {
     setTerminalLines([]);
     setAnimatedModalLines([]);
     setNodes(INITIAL_NODES.map((n) => ({ ...n, status: "idle", duration_ms: undefined })));
+    setGraphPhase("idle");
+    // Reset graph to neutral Full topology so fault localization -> pruning -> healed animates cleanly
+    previewGraph(code, errorLogs, targetFile, 99);
 
     const stageStartTs: Record<string, number> = {};
 
@@ -259,6 +281,13 @@ export function RepairStudio() {
           if (evType === "node_start") {
             stageStartTs[payload.node] = Date.now();
             updateNode(payload.node, { status: "running", detail: payload.detail });
+            if (payload.node === "gatekeeper") {
+              setGraphPhase("fault");
+            }
+          } else if (evType === "graph_slice") {
+            setGraphHops(1);
+            setGraphMetrics(payload);
+            setGraphPhase("sliced");
           } else if (evType === "terminal") {
             // Auto-open the Streamlit-style animated CMD popup during Sandbox execution
             await animateCmdPopup(payload.image, payload.lines || []);
@@ -287,6 +316,13 @@ export function RepairStudio() {
           } else if (evType === "complete") {
             setResult(payload);
             if (payload.sandbox_image) setSandboxImage(payload.sandbox_image);
+            if (payload.graph_metrics) {
+              setGraphHops(payload.graph_metrics.slicing_applied ? 1 : 99);
+              setGraphMetrics(payload.graph_metrics);
+            }
+            if (payload.sandbox_status === "SUCCESS") {
+              setGraphPhase("healed");
+            }
           } else if (evType === "error") {
             setErrMsg(payload.message || "Streaming error");
           }
@@ -467,6 +503,20 @@ export function RepairStudio() {
           ))}
         </div>
       </div>
+
+      {/* Interactive IaC Resource Dependency Graph & Token Slicer */}
+      {graphMetrics && graphMetrics.total_nodes >= 2 && (
+        <IacDependencyGraph
+          metrics={graphMetrics}
+          hops={graphHops}
+          phase={graphPhase}
+          onHopChange={(h) => {
+            setGraphPhase(result?.sandbox_status === "SUCCESS" ? "healed" : "sliced");
+            previewGraph(code, errorLogs, targetFile, h);
+          }}
+          isHealed={result?.sandbox_status === "SUCCESS"}
+        />
+      )}
 
       {/* Main Split: Manifest Editor vs Docked CMD Sandbox + Diff */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

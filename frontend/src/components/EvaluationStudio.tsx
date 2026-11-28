@@ -8,16 +8,25 @@ import {
   Container,
   FileJson,
   GitBranch,
+  Network,
   Shield,
   Trophy,
   X,
 } from "lucide-react";
-import { apiFetch, OFFLINE_EVAL_DATA, type EvalDataset } from "@/lib/api";
+import {
+  apiFetch,
+  OFFLINE_EVAL_DATA,
+  type EvalDataset,
+  type GraphSliceMetrics,
+  type PresetItem,
+} from "@/lib/api";
+import { IacDependencyGraph } from "./IacDependencyGraph";
 
 const TABS = [
   { id: 0, label: "Overview", sub: "Executive Summary", icon: Trophy },
   { id: 1, label: "Gatekeeper (RQ1)", sub: "3-Run × 20 Prompts", icon: Shield },
   { id: 2, label: "Sandbox Matrix (RQ2)", sub: "3-Run × 4 Manifests", icon: Container },
+  { id: 5, label: "IaC Graph Ablation", sub: "1-Hop Token Reduction", icon: Network },
   { id: 3, label: "Live CI/CD", sub: "26 GitHub Actions Runs", icon: GitBranch },
   { id: 4, label: "Runtime Ops Tests", sub: "Auto-Scaling, Nagios & Guardrails", icon: Activity },
 ];
@@ -27,11 +36,44 @@ export function EvaluationStudio() {
   const [activeTab, setActiveTab] = useState(0);
   const [jsonOpen, setJsonOpen] = useState(false);
 
+  // Interactive graph demo inside Tab 5 (IaC Graph Ablation)
+  const [demoPresets, setDemoPresets] = useState<PresetItem[]>([]);
+  const [graphPresetId, setGraphPresetId] = useState<string>("terraform_prod_vpc_asg");
+  const [evalGraph, setEvalGraph] = useState<GraphSliceMetrics | null>(null);
+  const [evalHops, setEvalHops] = useState<number>(1);
+
   useEffect(() => {
     apiFetch<EvalDataset>("/api/eval")
       .then((res) => setData(res))
       .catch(() => setData(OFFLINE_EVAL_DATA));
+    apiFetch<{ presets: PresetItem[] }>("/api/presets")
+      .then((res) => {
+        const multi = res.presets.filter(
+          (p) => p.id === "terraform_prod_vpc_asg" || p.id === "compose_microservices_stack"
+        );
+        setDemoPresets(multi);
+        if (multi.length > 0) {
+          loadEvalGraph(multi[0], 1);
+        }
+      })
+      .catch(() => {});
   }, []);
+
+  function loadEvalGraph(p: PresetItem, hops: number) {
+    setGraphPresetId(p.id);
+    setEvalHops(hops);
+    apiFetch<GraphSliceMetrics>("/api/graph/analyze", {
+      method: "POST",
+      body: JSON.stringify({
+        code: p.code,
+        error_logs: p.error_logs,
+        target_file: p.target_file,
+        max_hops: hops,
+      }),
+    })
+      .then((gm) => setEvalGraph(gm))
+      .catch(() => {});
+  }
 
   const toneColor: Record<string, string> = {
     success: "text-success-fg",
@@ -406,6 +448,139 @@ export function EvaluationStudio() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Tab 5: IaC Resource Dependency Graph Token-Reduction Ablation */}
+      {activeTab === 5 && (
+        <div className="space-y-5">
+          {demoPresets.length > 0 && evalGraph && (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {demoPresets.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => loadEvalGraph(p, evalHops)}
+                    className={`rounded-control border px-3 py-1.5 text-xs font-mono transition cursor-pointer ${
+                      graphPresetId === p.id
+                        ? "border-accent/50 bg-selected text-accent-fg font-semibold"
+                        : "border-line bg-surface text-fg-muted hover:text-fg-strong"
+                    }`}
+                  >
+                    {p.title.replace("Graph Slicer: ", "")}
+                  </button>
+                ))}
+              </div>
+              <IacDependencyGraph
+                metrics={evalGraph}
+                hops={evalHops}
+                onHopChange={(h) => {
+                  const cur = demoPresets.find((p) => p.id === graphPresetId) || demoPresets[0];
+                  if (cur) loadEvalGraph(cur, h);
+                }}
+                compact
+              />
+            </div>
+          )}
+
+        <div className="rounded-panel border border-line bg-surface p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-mono font-bold text-fg-strong">
+                IaC Resource Dependency Graph Ablation (Full Manifest vs. 1-Hop Graph Slice)
+              </h3>
+              <p className="text-xs text-fg-muted mt-0.5">
+                {data.graph_slicer_ablation?.summary ||
+                  "Directed 1-hop IaC resource dependency slicing eliminates unrelated blocks from Engineer prompts."}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-mono">
+              <span className="rounded-full bg-ai/15 text-ai border border-ai/35 px-3 py-1 font-bold">
+                Peak -{data.graph_slicer_ablation?.peak_reduction_pct ?? 71.3}% Tokens
+              </span>
+              <span className="rounded-full bg-success/15 text-success-fg border border-success/35 px-3 py-1 font-bold">
+                Avg -{data.graph_slicer_ablation?.avg_multi_resource_reduction_pct ?? 57.6}% Multi-Resource
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead className="border-b border-line text-[11px] text-fg-subtle">
+                <tr>
+                  <th className="py-2 pr-4">Stack Scenario</th>
+                  <th className="py-2 pr-4">Nodes Kept / Total</th>
+                  <th className="py-2 pr-4">Full Tokens</th>
+                  <th className="py-2 pr-4">Graph-Sliced Tokens</th>
+                  <th className="py-2 pr-4">Reduction</th>
+                  <th className="py-2">Stitch Integrity</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line-subtle">
+                {(data.graph_slicer_ablation?.benchmarks || []).map((b) => (
+                  <tr key={b.name} className={b.reduction_pct > 50 ? "bg-selected/50" : ""}>
+                    <td className="py-3 pr-4">
+                      <div className="font-bold text-fg-strong">{b.name}</div>
+                      <div className="text-[10px] text-fg-subtle">
+                        {b.file} • fault: {b.fault_node}
+                      </div>
+                    </td>
+                    <td className="py-3 pr-4 text-fg-soft">
+                      {b.kept_nodes} / {b.total_nodes}{" "}
+                      <span className="text-fg-subtle">({b.pruned_nodes} pruned)</span>
+                    </td>
+                    <td className="py-3 pr-4 text-fg-muted">{b.full_tokens}</td>
+                    <td className="py-3 pr-4 text-accent-fg font-semibold">{b.sliced_tokens}</td>
+                    <td className="py-3 pr-4 text-success-fg font-bold">
+                      {b.reduction_pct > 0 ? `-${b.reduction_pct}% (-${b.tokens_saved})` : "0% (auto-bypass)"}
+                    </td>
+                    <td className="py-3">
+                      <span className="rounded-full bg-success/15 text-success-fg border border-success/30 px-2 py-0.5 text-[10px] font-bold">
+                        {b.stitch_intact ? "INTACT" : "FAILED"}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+            {(data.graph_slicer_ablation?.benchmarks || [])
+              .filter((b) => b.reduction_pct > 0)
+              .map((b) => (
+                <div key={b.name} className="rounded-control border border-line bg-raised p-4 space-y-2.5">
+                  <div className="flex justify-between text-xs font-mono">
+                    <span className="font-bold text-fg-strong">{b.name}</span>
+                    <span className="text-success-fg font-bold">-{b.reduction_pct}%</span>
+                  </div>
+                  <div className="space-y-1.5 text-[11px] font-mono">
+                    <div>
+                      <div className="flex justify-between text-fg-muted mb-0.5">
+                        <span>Full Manifest Prompt</span>
+                        <span>{b.full_tokens} tokens</span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-canvas border border-line overflow-hidden">
+                        <div className="h-full bg-fg-subtle/70 w-full" />
+                      </div>
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-accent-fg mb-0.5">
+                        <span>1-Hop Graph-Sliced Prompt</span>
+                        <span>{b.sliced_tokens} tokens</span>
+                      </div>
+                      <div className="h-2.5 rounded-full bg-canvas border border-line overflow-hidden">
+                        <div
+                          className="h-full bg-success"
+                          style={{ width: `${Math.round((b.sliced_tokens / b.full_tokens) * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
+          </div>
+        </div>
         </div>
       )}
 

@@ -15,5 +15,6 @@ class PipelineState(TypedDict):
     original_code: Optional[str]
     model_choice: Optional[str]
     
-    # Explainable AI (XAI) State
+    # Explainable AI (XAI) & IaC Dependency Graph Slicer State
     explanation: Optional[str]
+    graph_metrics: Optional[dict]

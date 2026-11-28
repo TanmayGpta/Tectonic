@@ -34,6 +34,12 @@ load_dotenv(REPO_ROOT / ".env")
 from main import app as langgraph_app
 from agents.gatekeeper import gatekeeper_node
 from agents.gitops import generate_gitops_pull_request
+from agents.iac_graph import (
+    is_terraform_file,
+    parse_compose_blocks,
+    parse_terraform_blocks,
+    slice_iac_by_graph,
+)
 from metrics import start_metrics_server
 from utils import query_chat_llm
 from scaling.autoscaler import (
@@ -42,7 +48,14 @@ from scaling.autoscaler import (
     SERVICE_NAME as SCALING_SERVICE,
     STATE_FILE as SCALING_STATE_FILE,
     compute_container_metrics,
+    load_policy,
+    save_policy,
     scale_service,
+)
+from vector_db.hybrid_rag import (
+    hybrid_search,
+    ingest_rule_document,
+    reindex_knowledge_base,
 )
 
 try:
@@ -68,6 +81,50 @@ api.add_middleware(
 start_metrics_server()
 
 NAGIOS_EVENTS_LOG: list[dict[str, Any]] = []
+DOCKER_EVENTS_LOG: list[dict[str, Any]] = []
+_DOCKER_EVENTS_STARTED = False
+
+
+def _docker_events_listener() -> None:
+    """Streams real Docker daemon lifecycle events (create, start, kill, die, destroy)."""
+    while True:
+        client = _docker_client()
+        if client is None:
+            time.sleep(5)
+            continue
+        try:
+            for ev in client.events(decode=True, filters={"type": "container"}):
+                action = ev.get("Action", "")
+                if not any(action.startswith(p) for p in ("create", "start", "stop", "kill", "die", "destroy", "health_status")):
+                    continue
+                attrs = ev.get("Actor", {}).get("Attributes", {})
+                name = attrs.get("name", "")
+                svc = attrs.get("tectonic.service", "")
+                if svc != SCALING_SERVICE and "demo-app" not in name and "tectonic" not in name:
+                    continue
+                cid = (ev.get("id") or ev.get("Actor", {}).get("ID") or "")[:12]
+                ts = datetime.fromtimestamp(ev.get("time", time.time()), tz=timezone.utc).isoformat()
+                DOCKER_EVENTS_LOG.insert(
+                    0,
+                    {
+                        "timestamp": ts,
+                        "action": action,
+                        "container_id": cid,
+                        "name": name or cid,
+                        "image": attrs.get("image", ""),
+                    },
+                )
+                del DOCKER_EVENTS_LOG[40:]
+        except Exception:
+            time.sleep(3)
+
+
+def _start_docker_events_listener() -> None:
+    global _DOCKER_EVENTS_STARTED
+    if _DOCKER_EVENTS_STARTED:
+        return
+    _DOCKER_EVENTS_STARTED = True
+    threading.Thread(target=_docker_events_listener, daemon=True).start()
 LOAD_BURST_LOCK = threading.Lock()
 LOAD_BURST_STATE: dict[str, Any] = {
     "running": False,
@@ -158,6 +215,110 @@ PRESETS: list[dict[str, Any]] = [
         ),
     },
     {
+        "id": "terraform_prod_vpc_asg",
+        "title": "Graph Slicer: 10-Resource AWS VPC + ASG Production Stack",
+        "target_file": "production_stack.tf",
+        "category": "Graph Slicer Demo",
+        "error_logs": (
+            "Error: Invalid aws_autoscaling_group bounds in aws_autoscaling_group.web_asg: "
+            'min_size (5) cannot exceed max_size (2); Inappropriate value for attribute "vpc_zone_identifier": list of string required.'
+        ),
+        "code": (
+            'terraform {\n  required_version = ">= 1.5.0"\n}\n\n'
+            'provider "aws" {\n  region = "us-east-1"\n}\n\n'
+            'resource "aws_vpc" "main" {\n'
+            '  cidr_block           = "10.0.0.0/16"\n'
+            '  enable_dns_hostnames = true\n'
+            '  tags                 = { Name = "tectonic-prod-vpc" }\n'
+            '}\n\n'
+            'resource "aws_internet_gateway" "igw" {\n'
+            '  vpc_id = aws_vpc.main.id\n'
+            '  tags   = { Name = "tectonic-igw" }\n'
+            '}\n\n'
+            'resource "aws_subnet" "public_a" {\n'
+            '  vpc_id            = aws_vpc.main.id\n'
+            '  cidr_block        = "10.0.1.0/24"\n'
+            '  availability_zone = "us-east-1a"\n'
+            '}\n\n'
+            'resource "aws_subnet" "private_db" {\n'
+            '  vpc_id            = aws_vpc.main.id\n'
+            '  cidr_block        = "10.0.2.0/24"\n'
+            '  availability_zone = "us-east-1b"\n'
+            '}\n\n'
+            'resource "aws_security_group" "web_sg" {\n'
+            '  name   = "tectonic-web-sg"\n'
+            '  vpc_id = aws_vpc.main.id\n'
+            '  ingress {\n'
+            '    from_port   = 443\n'
+            '    to_port     = 443\n'
+            '    protocol    = "tcp"\n'
+            '    cidr_blocks = ["0.0.0.0/0"]\n'
+            '  }\n'
+            '}\n\n'
+            'resource "aws_s3_bucket" "audit_logs" {\n'
+            '  bucket = "tectonic-audit-logs-prod"\n'
+            '}\n\n'
+            'resource "aws_launch_template" "web_lt" {\n'
+            '  name_prefix   = "tectonic-web-"\n'
+            '  image_id      = "ami-0c7217cdde317cfec"\n'
+            '  instance_type = "t3.micro"\n'
+            '}\n\n'
+            'resource "aws_autoscaling_group" "web_asg" {\n'
+            '  name                = "tectonic-web-asg"\n'
+            '  min_size            = 5\n'
+            '  max_size            = 2\n'
+            '  desired_capacity    = 3\n'
+            '  vpc_zone_identifier = "subnet-0123456789abcdef0"\n'
+            '  launch_template {\n'
+            '    id      = aws_launch_template.web_lt.id\n'
+            '    version = "$Latest"\n'
+            '  }\n'
+            '}\n'
+        ),
+    },
+    {
+        "id": "compose_microservices_stack",
+        "title": "Graph Slicer: 6-Service Microservices Compose Stack",
+        "target_file": "docker-compose.yml",
+        "category": "Graph Slicer Demo",
+        "error_logs": "services.demo-app: ports must be a list of quoted strings and cannot set container_name when deploy.replicas > 1",
+        "code": (
+            "version: '3.8'\n"
+            "services:\n"
+            "  nginx-lb:\n"
+            "    image: nginx:1.27-alpine\n"
+            "    ports:\n"
+            '      - "8085:80"\n'
+            "    depends_on:\n"
+            "      - demo-app\n"
+            "  demo-app:\n"
+            "    image: python:3.12-slim\n"
+            "    container_name: fixed-demo\n"
+            "    ports: 5000:5000\n"
+            "    depends_on:\n"
+            "      - postgres-db\n"
+            "      - redis-cache\n"
+            "    deploy:\n"
+            "      replicas: 3\n"
+            "  postgres-db:\n"
+            "    image: postgres:15-alpine\n"
+            "    environment:\n"
+            "      POSTGRES_DB: tectonic\n"
+            "  redis-cache:\n"
+            "    image: redis:7-alpine\n"
+            "    ports:\n"
+            '      - "6379:6379"\n'
+            "  prometheus:\n"
+            "    image: prom/prometheus:v2.53.0\n"
+            "    ports:\n"
+            '      - "9090:9090"\n'
+            "  grafana:\n"
+            "    image: grafana/grafana:11.1.0\n"
+            "    ports:\n"
+            '      - "3009:3000"\n'
+        ),
+    },
+    {
         "id": "gatekeeper_reject",
         "title": "Gatekeeper Test: Out-of-Scope Prompt Rejection",
         "target_file": "docker-compose.yml",
@@ -192,16 +353,40 @@ class ScaleRequest(BaseModel):
     replicas: int
 
 
+class GraphAnalyzeRequest(BaseModel):
+    code: str
+    error_logs: str = ""
+    target_file: str = "main.tf"
+    max_hops: int = 1
+
+
 class RagQueryRequest(BaseModel):
     query: str
-    top_k: int = 4
+    top_k: int = 5
+    strategy: str = "hybrid"
 
 
 class RagChatRequest(BaseModel):
     message: str
-    model_choice: str = "groq:openai/gpt-oss-120b"
+    model_choice: str = "freellmapi:auto"
     guardrail_enabled: bool = True
+    strategy: str = "hybrid"
     top_k: int = 4
+
+
+class RagIngestRequest(BaseModel):
+    filename: str = "custom_iac_rules.txt"
+    title: str
+    content: str
+
+
+class PolicyUpdateRequest(BaseModel):
+    min_replicas: int | None = None
+    max_replicas: int | None = None
+    scale_up_cpu_pct: float | None = None
+    scale_down_cpu_pct: float | None = None
+    scale_up_latency_ms: float | None = None
+    cooldown_s: int | None = None
 
 
 class NagiosEventPayload(BaseModel):
@@ -222,6 +407,9 @@ def _docker_client():
         return client
     except Exception:
         return None
+
+
+_start_docker_events_listener()
 
 
 def _probe_http(url: str, timeout: float = 2.0) -> dict[str, Any]:
@@ -309,6 +497,12 @@ def get_presets():
     return {"presets": PRESETS}
 
 
+@api.post("/api/graph/analyze")
+def analyze_iac_graph(req: GraphAnalyzeRequest):
+    """Analyzes a Terraform or Compose manifest into a dependency graph & 1-hop token slice."""
+    return slice_iac_by_graph(req.code, req.error_logs, target_file=req.target_file, max_hops=req.max_hops)
+
+
 @api.post("/api/remediate")
 def remediate(req: RemediateRequest):
     t0 = time.perf_counter()
@@ -332,7 +526,7 @@ def remediate(req: RemediateRequest):
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
     orig_lines = req.code.splitlines(keepends=True)
-    fixed_code = final_state.get("fixed_code", req.code) or req.code
+    fixed_code = final_state.get("proposed_code") or final_state.get("fixed_code") or req.code
     fixed_lines = fixed_code.splitlines(keepends=True)
     diff_text = "".join(
         difflib.unified_diff(
@@ -469,8 +663,16 @@ def remediate_stream(req: RemediateRequest):
                         if valid:
                             yield emit("node_start", {"node": "engineer", "detail": f"Querying RAG rules & drafting patch via {req.model_choice}..."})
                     elif node_name == "engineer":
-                        att = state.get("retry_count", 1)
-                        yield emit("node_done", {"node": "engineer", "status": "done", "duration_ms": dt_ms, "detail": f"Drafted patch (attempt #{att})"})
+                        att = state.get("retry_count", 0) + 1
+                        gm = state.get("graph_metrics")
+                        if gm:
+                            yield emit("graph_slice", gm)
+                        slice_note = (
+                            f" • Graph slice -{gm['reduction_pct']}% tokens ({gm['kept_nodes']}/{gm['total_nodes']} nodes)"
+                            if gm and gm.get("slicing_applied")
+                            else ""
+                        )
+                        yield emit("node_done", {"node": "engineer", "status": "done", "duration_ms": dt_ms, "detail": f"Drafted patch (attempt #{att}){slice_note}"})
                         yield emit("node_start", {"node": "sandbox", "detail": f"Spawning ephemeral {sandbox_image} container..."})
                     elif node_name == "sandbox":
                         status = state.get("sandbox_status", "FAILED")
@@ -498,7 +700,7 @@ def remediate_stream(req: RemediateRequest):
                     node_t0 = time.perf_counter()
 
             total_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
-            fixed_code = state.get("fixed_code", req.code) or req.code
+            fixed_code = state.get("proposed_code") or state.get("fixed_code") or req.code
             diff_text = "".join(
                 difflib.unified_diff(
                     req.code.splitlines(keepends=True),
@@ -507,6 +709,22 @@ def remediate_stream(req: RemediateRequest):
                     tofile=f"b/{req.target_file}",
                 )
             )
+            final_gm = state.get("graph_metrics")
+            if final_gm and state.get("sandbox_status") == "SUCCESS" and fixed_code:
+                # Refresh each node's code snippet with the repaired manifest blocks so HEALED shows fixed code
+                if is_terraform_file(req.target_file, fixed_code):
+                    repaired_blocks, _ = parse_terraform_blocks(fixed_code)
+                else:
+                    repaired_blocks, _, _, _ = parse_compose_blocks(fixed_code)
+                repaired_map = {b.node_id: b.raw_text for b in repaired_blocks}
+                updated_nodes = []
+                for nd in final_gm.get("nodes", []):
+                    new_nd = dict(nd)
+                    if nd["id"] in repaired_map:
+                        new_nd["code"] = repaired_map[nd["id"]]
+                    updated_nodes.append(new_nd)
+                final_gm = {**final_gm, "nodes": updated_nodes}
+
             yield emit(
                 "complete",
                 {
@@ -523,6 +741,7 @@ def remediate_stream(req: RemediateRequest):
                     "explanation": state.get("explanation", ""),
                     "sandbox_image": sandbox_image,
                     "terminal_lines": all_terminal_lines,
+                    "graph_metrics": final_gm,
                 },
             )
         except Exception as exc:
@@ -588,6 +807,7 @@ def ops_status():
         load_snapshot["container_distribution"] = dict(LOAD_BURST_STATE["container_distribution"])
         load_snapshot["recent_traces"] = list(LOAD_BURST_STATE["recent_traces"][-20:])
 
+    policy = load_policy()
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "docker_available": docker_ok,
@@ -600,17 +820,32 @@ def ops_status():
         "autoscaler": {
             "running": bool(autoscaler_state),
             "updated_at": autoscaler_state.get("updated_at"),
-            "min_replicas": autoscaler_state.get("min_replicas", 1),
-            "max_replicas": autoscaler_state.get("max_replicas", 3),
-            "scale_up_threshold_pct": autoscaler_state.get("scale_up_threshold_pct", 65.0),
-            "scale_down_threshold_pct": autoscaler_state.get("scale_down_threshold_pct", 25.0),
+            "min_replicas": policy["min_replicas"],
+            "max_replicas": policy["max_replicas"],
+            "scale_up_threshold_pct": policy["scale_up_cpu_pct"],
+            "scale_down_threshold_pct": policy["scale_down_cpu_pct"],
+            "scale_up_latency_ms": policy["scale_up_latency_ms"],
+            "cooldown_s": policy["cooldown_s"],
             "cooldown_remaining_s": autoscaler_state.get("cooldown_remaining_s", 0),
+            "lb_latency_ms": autoscaler_state.get("lb_latency_ms", lb_probe.get("latency_ms", 0.0)),
             "events": autoscaler_state.get("events", []),
         },
+        "docker_events": DOCKER_EVENTS_LOG[:25],
         "nagios": nagios,
         "nagios_events": NAGIOS_EVENTS_LOG[:20],
         "load_burst": load_snapshot,
     }
+
+
+@api.get("/api/ops/policy")
+def get_ops_policy():
+    return {"policy": load_policy()}
+
+
+@api.post("/api/ops/policy")
+def update_ops_policy(req: PolicyUpdateRequest):
+    updated = save_policy(req.model_dump(exclude_none=True))
+    return {"ok": True, "policy": updated}
 
 
 def _background_load_burst(duration_s: float, concurrency: int, rounds: int) -> None:
@@ -767,27 +1002,22 @@ def nagios_event_webhook(payload: NagiosEventPayload):
 
 @api.post("/api/rag/query")
 def rag_query(req: RagQueryRequest):
-    """Searches Tectonic's documentation chunks (with deterministic keyword ranking fallback)."""
-    docs_dir = REPO_ROOT / "docs"
-    chunks: list[dict[str, Any]] = []
-    if docs_dir.exists():
-        for path in sorted(docs_dir.glob("*.txt")):
-            text = path.read_text(encoding="utf-8", errors="replace")
-            sections = [s.strip() for s in text.split("\n## ") if s.strip()]
-            for idx, sec in enumerate(sections):
-                heading = sec.splitlines()[0].lstrip("# ").strip()
-                content = sec if sec.startswith("#") else f"## {sec}"
-                chunks.append({"source": path.name, "chunk_id": f"{path.stem}-{idx}", "title": heading, "content": content})
+    """Hybrid Dense ChromaDB + Okapi BM25 retrieval over Tectonic's IaC knowledge base."""
+    return hybrid_search(req.query, top_k=req.top_k, strategy=req.strategy)
 
-    tokens = [t.lower() for t in req.query.replace("_", " ").split() if len(t) > 1]
-    scored = []
-    for ch in chunks:
-        hay = (ch["title"] + " " + ch["content"]).lower()
-        score = sum(hay.count(tok) for tok in tokens) if tokens else 1
-        scored.append({**ch, "score": score})
 
-    scored.sort(key=lambda x: x["score"], reverse=True)
-    return {"query": req.query, "total_chunks": len(chunks), "results": scored[: req.top_k]}
+@api.post("/api/rag/ingest")
+def rag_ingest(req: RagIngestRequest):
+    """Ingests a new IaC syntax rule section into docs/ and immediately re-indexes ChromaDB."""
+    try:
+        return ingest_rule_document(req.filename, req.title, req.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@api.post("/api/rag/reindex")
+def rag_reindex():
+    return {"ok": True, **reindex_knowledge_base()}
 
 
 @api.post("/api/rag/chat")
@@ -823,8 +1053,8 @@ def rag_chat(req: RagChatRequest):
                 "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
             }
 
-    # Retrieve grounded chunks from docs/
-    rag_res = rag_query(RagQueryRequest(query=msg, top_k=req.top_k))
+    # Retrieve grounded chunks using Hybrid (Dense ChromaDB + Okapi BM25 RRF)
+    rag_res = hybrid_search(msg, top_k=req.top_k, strategy=req.strategy)
     top_chunks = rag_res["results"]
     context_block = "\n\n".join(
         f"[{c['source']} — {c['title']}]\n{c['content']}" for c in top_chunks

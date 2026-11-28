@@ -12,6 +12,8 @@ import {
   Server,
   ShieldCheck,
   Skull,
+  Sliders,
+  Terminal,
 } from "lucide-react";
 import { apiFetch, type OpsStatus } from "@/lib/api";
 
@@ -20,15 +22,53 @@ export function LiveOpsStudio() {
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
+  // Live hot-reloaded scaling policy controls
+  const [policyLoaded, setPolicyLoaded] = useState(false);
+  const [upCpu, setUpCpu] = useState(65);
+  const [downCpu, setDownCpu] = useState(25);
+  const [upLatMs, setUpLatMs] = useState(350);
+  const [maxReplicas, setMaxReplicas] = useState(3);
+  const [policySavedMsg, setPolicySavedMsg] = useState<string | null>(null);
+
   const fetchOps = useCallback(async () => {
     try {
       const data = await apiFetch<OpsStatus>("/api/ops/status");
       setOps(data);
       setError(null);
+      if (!policyLoaded) {
+        setUpCpu(Math.round(data.autoscaler.scale_up_threshold_pct ?? 65));
+        setDownCpu(Math.round(data.autoscaler.scale_down_threshold_pct ?? 25));
+        setUpLatMs(Math.round(data.autoscaler.scale_up_latency_ms ?? 350));
+        setMaxReplicas(data.autoscaler.max_replicas ?? 3);
+        setPolicyLoaded(true);
+      }
     } catch {
       setError("Control plane (:8001) offline. Start `python api_server.py` inside WSL.");
     }
-  }, []);
+  }, [policyLoaded]);
+
+  async function saveLivePolicy() {
+    setBusyAction("policy");
+    setPolicySavedMsg(null);
+    try {
+      await apiFetch("/api/ops/policy", {
+        method: "POST",
+        body: JSON.stringify({
+          scale_up_cpu_pct: upCpu,
+          scale_down_cpu_pct: downCpu,
+          scale_up_latency_ms: upLatMs,
+          max_replicas: maxReplicas,
+        }),
+      });
+      setPolicySavedMsg("Policy hot-reloaded into autoscaler.py");
+      await fetchOps();
+      setTimeout(() => setPolicySavedMsg(null), 3500);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save policy");
+    } finally {
+      setBusyAction(null);
+    }
+  }
 
   useEffect(() => {
     fetchOps();
@@ -378,6 +418,121 @@ export function LiveOpsStudio() {
                 <div className="text-fg-subtle">Waiting for traffic burst...</div>
               )}
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Live Multi-Signal Policy Controls & Real Docker Daemon Events */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Hot-Reloaded Multi-Signal Policy Controls */}
+        <div className="rounded-panel border border-line bg-surface p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-mono font-bold text-fg-strong flex items-center gap-2">
+              <Sliders className="w-3.5 h-3.5 text-info" />
+              Live Multi-Signal Scaling Policy (CPU OR Latency)
+            </h3>
+            <button
+              onClick={saveLivePolicy}
+              disabled={busyAction !== null}
+              className="rounded-control bg-accent-strong hover:bg-accent px-3 py-1 text-[11px] font-mono font-semibold text-white disabled:opacity-50 cursor-pointer"
+            >
+              Apply Live
+            </button>
+          </div>
+          {policySavedMsg && (
+            <div className="text-[11px] font-mono text-success-fg">{policySavedMsg}</div>
+          )}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
+            <label className="space-y-1">
+              <span className="text-[10px] text-fg-muted">Scale-Up CPU %</span>
+              <input
+                type="number"
+                min={20}
+                max={95}
+                value={upCpu}
+                onChange={(e) => setUpCpu(Number(e.target.value))}
+                className="w-full rounded-control border border-line-strong bg-canvas px-2.5 py-1.5 text-fg"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-fg-muted">Scale-Down CPU %</span>
+              <input
+                type="number"
+                min={5}
+                max={60}
+                value={downCpu}
+                onChange={(e) => setDownCpu(Number(e.target.value))}
+                className="w-full rounded-control border border-line-strong bg-canvas px-2.5 py-1.5 text-fg"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-fg-muted">Scale-Up Latency ms</span>
+              <input
+                type="number"
+                min={50}
+                max={3000}
+                step={25}
+                value={upLatMs}
+                onChange={(e) => setUpLatMs(Number(e.target.value))}
+                className="w-full rounded-control border border-line-strong bg-canvas px-2.5 py-1.5 text-fg"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-fg-muted">Max Replicas</span>
+              <input
+                type="number"
+                min={1}
+                max={5}
+                value={maxReplicas}
+                onChange={(e) => setMaxReplicas(Number(e.target.value))}
+                className="w-full rounded-control border border-line-strong bg-canvas px-2.5 py-1.5 text-fg"
+              />
+            </label>
+          </div>
+          <p className="text-[11px] font-mono text-fg-subtle">
+            Hot-reloaded from `scaling/policy.json` every 3s without restarting `autoscaler.py`. Current LB probe latency:{" "}
+            <span className="text-info">{ops?.autoscaler.lb_latency_ms ?? 0} ms</span>.
+          </p>
+        </div>
+
+        {/* Live Docker Daemon Lifecycle Events Stream */}
+        <div className="rounded-panel border border-line bg-surface p-4 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-mono font-bold text-fg-strong flex items-center gap-2">
+              <Terminal className="w-3.5 h-3.5 text-success-fg" />
+              Live Docker Daemon Events (`docker events`)
+            </h3>
+            <span className="text-[10px] font-mono text-fg-subtle">
+              {ops?.docker_events?.length ?? 0} recent events
+            </span>
+          </div>
+          <div className="rounded-control border border-line bg-canvas p-2.5 font-mono text-[11px] h-36 overflow-y-auto space-y-1">
+            {ops?.docker_events && ops.docker_events.length > 0 ? (
+              ops.docker_events.map((ev, idx) => {
+                const col =
+                  ev.action.startsWith("start") || ev.action.startsWith("create")
+                    ? "text-success-fg"
+                    : ev.action.startsWith("die") || ev.action.startsWith("kill") || ev.action.startsWith("destroy")
+                    ? "text-danger-fg"
+                    : "text-info";
+                return (
+                  <div key={idx} className="flex items-center justify-between gap-2">
+                    <div className="truncate">
+                      <span className={`font-bold uppercase mr-2 ${col}`}>{ev.action}</span>
+                      <span className="text-accent-fg">{ev.container_id}</span>
+                      <span className="text-fg-muted ml-2">{ev.name}</span>
+                    </div>
+                    <span className="text-[10px] text-fg-subtle shrink-0">
+                      {ev.timestamp.slice(11, 19)}Z
+                    </span>
+                  </div>
+                );
+              })
+            ) : (
+              <div className="text-fg-subtle">
+                Listening to Docker Engine socket... Trigger a scale or outage to watch real create/start/die/destroy traces.
+              </div>
+            )}
           </div>
         </div>
       </div>

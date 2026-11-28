@@ -3,17 +3,17 @@
     "project": "Tectonic: Closed-Loop Infrastructure Code Repair",
     "model": "groq:openai/gpt-oss-120b + freellmapi:auto",
     "sandbox_images": ["docker/compose:1.29.2", "hashicorp/terraform:latest"],
-    "unit_tests": { "total": 15, "passed": 15, "duration_s": 0.85 },
-    "rag_chunks": 23,
-    "generated_at": "2026-11-27"
+    "unit_tests": { "total": 29, "passed": 29, "duration_s": 2.39 },
+    "rag_chunks": 11,
+    "generated_at": "2026-11-28"
   },
   "executive_kpis": [
     { "label": "Gatekeeper Accuracy", "value": "100.0%", "delta": "0 false positives (3 runs)", "tone": "success" },
-    { "label": "Latency Reduction", "value": "-37.7%", "delta": "794ms vs 1276ms LLM-only", "tone": "accent" },
-    { "label": "API Call Savings", "value": "-60.0%", "delta": "Fast-path deterministic filter", "tone": "info" },
+    { "label": "Graph Token Savings", "value": "-71.3%", "delta": "345 → 99 tokens on 10-res TF", "tone": "ai" },
+    { "label": "API Call Savings", "value": "-60.0%", "delta": "Hybrid Gatekeeper fast-path", "tone": "info" },
     { "label": "Sandbox Repair Rate", "value": "100.0%", "delta": "4.03 ± 0.28s MTTR (3 runs)", "tone": "success" },
-    { "label": "Auto-Scaling Proof", "value": "1 → 3 → 1", "delta": "3 Container IDs via Nginx LB", "tone": "info" },
-    { "label": "Automated Test Suite", "value": "15 / 15", "delta": "100% pass in 0.85s", "tone": "success" }
+    { "label": "Auto-Scaling Proof", "value": "1 → 3 → 1", "delta": "CPU + Latency + docker events", "tone": "info" },
+    { "label": "Automated Test Suite", "value": "29 / 29", "delta": "100% pass in 2.39s", "tone": "success" }
   ],
   "gatekeeper_ablation": {
     "runs": 3,
@@ -128,6 +128,79 @@
       "status": "PASSED",
       "metric": "0 false positives",
       "evidence": "With Guardrail ON, off-topic/non-IaC prompts are blocked by gatekeeper_node; IaC manifests and Compose/Terraform/ASG queries retrieve grounded chunks from docs/."
+    },
+    {
+      "id": "OPS-06",
+      "category": "Hybrid RAG (Dense + BM25)",
+      "name": "ChromaDB ONNX MiniLM-L6-v2 + Okapi BM25 Reciprocal Rank Fusion",
+      "status": "PASSED",
+      "metric": "dense 0.68 • bm25 25.4 • RRF #1",
+      "evidence": "Re-indexed docs/ into persistent ChromaDB ONNX dense collection fused with Okapi BM25 via RRF (k=60), ranking AWS Auto Scaling Groups #1 and supporting live rule upload via /api/rag/ingest."
+    },
+    {
+      "id": "OPS-07",
+      "category": "Multi-Signal Auto-Scaling",
+      "name": "CPU OR Latency Triggers, Cooldown, Hysteresis & Live Policy Hot-Reload",
+      "status": "PASSED",
+      "metric": "29 / 29 pytest (0 warnings)",
+      "evidence": "Verified scale-up on high CPU OR high LB latency, cooldown suppression, 3-tick low-load hysteresis before scale-in, policy bounds clamping, live docker events stream, and SSE/Nagios API contracts."
+    },
+    {
+      "id": "OPS-08",
+      "category": "IaC Dependency Graph Slicer",
+      "name": "1-Hop Resource Graph Slicing & Patch Stitching Token Reduction",
+      "status": "PASSED",
+      "metric": "-71.3% TF / -43.9% Compose",
+      "evidence": "Parsed 10-resource Terraform AWS stack into directed graph, pruned 8 unrelated resources (345 → 99 tokens, -71.3%), and sliced 6-service Compose stack (157 → 88 tokens, -43.9%) while stitching patched blocks cleanly back with 0 collateral edits."
     }
-  ]
+  ],
+  "graph_slicer_ablation": {
+    "summary": "Directed 1-hop IaC resource dependency slicing eliminates unrelated blocks from Engineer LLM prompts and stitches verified fixes back verbatim.",
+    "avg_multi_resource_reduction_pct": 57.6,
+    "peak_reduction_pct": 71.3,
+    "benchmarks": [
+      {
+        "name": "10-Resource AWS VPC + ASG Production Stack",
+        "file": "production_stack.tf",
+        "iac": "Terraform HCL",
+        "total_nodes": 10,
+        "kept_nodes": 2,
+        "pruned_nodes": 8,
+        "fault_node": "aws_autoscaling_group.web_asg",
+        "full_tokens": 345,
+        "sliced_tokens": 99,
+        "tokens_saved": 246,
+        "reduction_pct": 71.3,
+        "stitch_intact": true
+      },
+      {
+        "name": "6-Service Microservices Compose Stack",
+        "file": "docker-compose.yml",
+        "iac": "Docker Compose",
+        "total_nodes": 6,
+        "kept_nodes": 3,
+        "pruned_nodes": 3,
+        "fault_node": "service.demo-app",
+        "full_tokens": 157,
+        "sliced_tokens": 88,
+        "tokens_saved": 69,
+        "reduction_pct": 43.9,
+        "stitch_intact": true
+      },
+      {
+        "name": "Single-Resource Security Group (Auto-Bypass)",
+        "file": "main.tf",
+        "iac": "Terraform HCL",
+        "total_nodes": 1,
+        "kept_nodes": 1,
+        "pruned_nodes": 0,
+        "fault_node": "aws_security_group.web_sg",
+        "full_tokens": 54,
+        "sliced_tokens": 54,
+        "tokens_saved": 0,
+        "reduction_pct": 0.0,
+        "stitch_intact": true
+      }
+    ]
+  }
 }

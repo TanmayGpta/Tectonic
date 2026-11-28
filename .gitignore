@@ -53,4 +53,6 @@ tectonic_summary.json
 frontend/node_modules/
 frontend/.next/
 scaling/autoscaler_state.json
+scaling/policy.json
 .tectonic_run/
+graphify-out/cache/

@@ -1,10 +1,11 @@
-docker compose -f monitoring/docker-compose.yml up -d
+<!-- docker compose -f monitoring/docker-compose.yml up -d
 
 ./.venv/bin/python3 -m notifier.telegram_bot
 
 ./.venv/bin/streamlit run dashboard.py
 
-./.venv/bin/python3 seed_metrics.py
+./.venv/bin/python3 seed_metrics.py 
+./start_tectonic.sh -->
 # Tectonic: Autonomous Infrastructure-as-Code (IaC) Auto-Remediation Engine
 
 [![Terraform](https://img.shields.io/badge/Terraform-1.5%2B-844FBA?logo=terraform&logoColor=white)](https://www.terraform.io/)

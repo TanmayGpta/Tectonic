@@ -107,7 +107,7 @@ def validate_docker_compose(compose_yaml: str) -> dict:
         command_str = (
             f"mkdir -p /workspace && "
             f"echo '{safe_yaml}' > /workspace/docker-compose.yml && "
-            f"docker-compose -f /workspace/docker-compose.yml config"
+            f"docker-compose -f /workspace/docker-compose.yml config -q"
         )
         
         logs = client.containers.run(
@@ -121,7 +121,9 @@ def validate_docker_compose(compose_yaml: str) -> dict:
         )
         
         print("   ✅ Sandbox Execution Successful!")
-        return {"status": "SUCCESS", "logs": logs.decode("utf-8").strip()}
+        decoded = logs.decode("utf-8").strip()
+        summary = decoded or "Docker Compose configuration is valid. Schema and service definitions passed config -q."
+        return {"status": "SUCCESS", "logs": summary}
         
     except docker.errors.ContainerError as e:
         print("   ❌ Sandbox Execution Failed! Code is broken.")

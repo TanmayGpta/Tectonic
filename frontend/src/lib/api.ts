@@ -22,6 +22,33 @@ export interface TerminalLine {
   color: string;
 }
 
+export interface GraphNodeInfo {
+  id: string;
+  label: string;
+  kind: string;
+  role: "fault" | "neighbor" | "pruned";
+  lines: string;
+  tokens: number;
+  code?: string;
+}
+
+export interface GraphSliceMetrics {
+  iac_type: string;
+  slicing_applied: boolean;
+  reason: string;
+  total_nodes: number;
+  kept_nodes: number;
+  pruned_nodes: number;
+  fault_nodes: string[];
+  selected_nodes: string[];
+  nodes: GraphNodeInfo[];
+  edges: Array<{ source: string; target: string; relation: string }>;
+  full_tokens: number;
+  sliced_tokens: number;
+  tokens_saved: number;
+  reduction_pct: number;
+}
+
 export interface RemediateResponse {
   duration_ms: number;
   target_file: string;
@@ -36,6 +63,7 @@ export interface RemediateResponse {
   explanation: string;
   sandbox_image?: string;
   terminal_lines?: TerminalLine[];
+  graph_metrics?: GraphSliceMetrics;
 }
 
 export interface ContainerMetric {
@@ -75,7 +103,10 @@ export interface OpsStatus {
     max_replicas: number;
     scale_up_threshold_pct: number;
     scale_down_threshold_pct: number;
+    scale_up_latency_ms?: number;
+    cooldown_s?: number;
     cooldown_remaining_s: number;
+    lb_latency_ms?: number;
     events: Array<{
       timestamp: string;
       action: string;
@@ -83,9 +114,17 @@ export interface OpsStatus {
       to_replicas: number;
       avg_quota_cpu_pct: number;
       avg_raw_cpu_pct: number;
+      latency_ms?: number;
       reason: string;
     }>;
   };
+  docker_events?: Array<{
+    timestamp: string;
+    action: string;
+    container_id: string;
+    name: string;
+    image: string;
+  }>;
   nagios: {
     reachable: boolean;
     gui_url: string;
@@ -176,6 +215,25 @@ export interface EvalDataset {
     highlights: string[];
   };
   runtime_ops_tests: RuntimeOpsTest[];
+  graph_slicer_ablation?: {
+    summary: string;
+    avg_multi_resource_reduction_pct: number;
+    peak_reduction_pct: number;
+    benchmarks: Array<{
+      name: string;
+      file: string;
+      iac: string;
+      total_nodes: number;
+      kept_nodes: number;
+      pruned_nodes: number;
+      fault_node: string;
+      full_tokens: number;
+      sliced_tokens: number;
+      tokens_saved: number;
+      reduction_pct: number;
+      stitch_intact: boolean;
+    }>;
+  };
 }
 
 export const OFFLINE_EVAL_DATA: EvalDataset = {
@@ -314,7 +372,66 @@ export const OFFLINE_EVAL_DATA: EvalDataset = {
       evidence:
         "With Guardrail ON, off-topic/non-IaC prompts are blocked by gatekeeper_node; IaC manifests and Compose/Terraform/ASG queries retrieve grounded chunks from docs/.",
     },
+    {
+      id: "OPS-08",
+      category: "IaC Dependency Graph Slicer",
+      name: "1-Hop Resource Graph Slicing & Patch Stitching Token Reduction",
+      status: "PASSED",
+      metric: "-71.3% TF / -43.9% Compose",
+      evidence:
+        "Parsed 10-resource Terraform AWS stack into directed graph, pruned 8 unrelated resources (345 → 99 tokens, -71.3%), and sliced 6-service Compose stack (157 → 88 tokens, -43.9%) while stitching patched blocks cleanly back with 0 collateral edits.",
+    },
   ],
+  graph_slicer_ablation: {
+    summary:
+      "Directed 1-hop IaC resource dependency slicing eliminates unrelated blocks from Engineer LLM prompts and stitches verified fixes back verbatim.",
+    avg_multi_resource_reduction_pct: 57.6,
+    peak_reduction_pct: 71.3,
+    benchmarks: [
+      {
+        name: "10-Resource AWS VPC + ASG Production Stack",
+        file: "production_stack.tf",
+        iac: "Terraform HCL",
+        total_nodes: 10,
+        kept_nodes: 2,
+        pruned_nodes: 8,
+        fault_node: "aws_autoscaling_group.web_asg",
+        full_tokens: 345,
+        sliced_tokens: 99,
+        tokens_saved: 246,
+        reduction_pct: 71.3,
+        stitch_intact: true,
+      },
+      {
+        name: "6-Service Microservices Compose Stack",
+        file: "docker-compose.yml",
+        iac: "Docker Compose",
+        total_nodes: 6,
+        kept_nodes: 3,
+        pruned_nodes: 3,
+        fault_node: "service.demo-app",
+        full_tokens: 157,
+        sliced_tokens: 88,
+        tokens_saved: 69,
+        reduction_pct: 43.9,
+        stitch_intact: true,
+      },
+      {
+        name: "Single-Resource Security Group (Auto-Bypass)",
+        file: "main.tf",
+        iac: "Terraform HCL",
+        total_nodes: 1,
+        kept_nodes: 1,
+        pruned_nodes: 0,
+        fault_node: "aws_security_group.web_sg",
+        full_tokens: 54,
+        sliced_tokens: 54,
+        tokens_saved: 0,
+        reduction_pct: 0.0,
+        stitch_intact: true,
+      },
+    ],
+  },
 };
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
