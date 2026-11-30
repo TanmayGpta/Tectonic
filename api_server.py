@@ -4,6 +4,7 @@ Thin API bridge connecting Tectonic's existing LangGraph 5-agent remediation eng
 ChromaDB/plain-text RAG store, real Docker Horizontal Auto-Scaler, Nagios Core
 Event Handler webhook, and empirical evaluation data to the Next.js frontend.
 """
+import base64
 import concurrent.futures
 import difflib
 import html
@@ -1090,6 +1091,561 @@ def get_eval_data():
     if not eval_path.exists():
         raise HTTPException(status_code=404, detail="Evaluation dataset not found")
     return json.loads(eval_path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# GitHub CI/CD Fault PR Simulator & Live Actions Tracker (Pure REST API)
+# ---------------------------------------------------------------------------
+
+def _detect_github_repo() -> str:
+    env_repo = (os.getenv("GITHUB_REPO") or "").strip()
+    if env_repo:
+        return (
+            env_repo.replace("https://github.com/", "")
+            .replace("http://github.com/", "")
+            .strip("/")
+            .removesuffix(".git")
+        )
+    try:
+        res = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        raw = (res.stdout or "").strip()
+        if "github.com" in raw:
+            part = raw.split("github.com")[-1].lstrip(":/").removesuffix(".git").strip("/")
+            if "/" in part:
+                return part
+    except Exception:
+        pass
+    return "TanmayGpta/Tectonic"
+
+
+def _github_headers() -> dict[str, str]:
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _fetch_main_file(repo: str, target_file: str) -> tuple[str, str | None, str]:
+    """Returns (content, blob_sha, source) for target_file on main."""
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    if token:
+        try:
+            r = requests.get(
+                f"https://api.github.com/repos/{repo}/contents/{target_file}",
+                params={"ref": "main"},
+                headers=_github_headers(),
+                timeout=10,
+            )
+            if r.ok:
+                data = r.json()
+                raw_b64 = data.get("content", "")
+                decoded = base64.b64decode(raw_b64).decode("utf-8")
+                return decoded, data.get("sha"), "github:main"
+        except Exception:
+            pass
+    local_path = REPO_ROOT / target_file
+    if local_path.exists():
+        return local_path.read_text(encoding="utf-8"), None, "local:fallback"
+    return "", None, "missing"
+
+
+def _build_ci_fault_presets(compose_base: str, tf_base: str) -> list[dict[str, Any]]:
+    compose_clean = compose_base.rstrip() + "\n"
+    tf_clean = tf_base.rstrip() + "\n"
+
+    broken_compose_redis = (
+        compose_clean
+        + "\n  # [DEMO FAULT] New cache service with invalid scalar port & misaligned restart key\n"
+        + "  redis-cache:\n"
+        + "    image: redis:7-alpine\n"
+        + "    container_name: tectonic-redis-cache\n"
+        + '    ports: "6379:6379"\n'
+        + "      restart: unless-stopped\n"
+    )
+
+    broken_compose_worker = (
+        compose_clean
+        + "\n  # [DEMO FAULT] New worker service with broken YAML mapping & scalar volume\n"
+        + "  metrics-worker:\n"
+        + "    image: python:3.11-slim\n"
+        + "    ports:\n"
+        + "      - 9095:9095\n"
+        + "    volumes: ./logs:/var/log/tectonic\n"
+        + "      environment:\n"
+        + "      - WORKER_MODE=async\n"
+    )
+
+    broken_tf_s3 = (
+        tf_clean
+        + '\n# [DEMO FAULT] New S3 audit bucket with broken HCL formatting & unclosed block\n'
+        + 'resource "aws_s3_bucket" "tectonic_audit_logs" {\n'
+        + 'bucket="tectonic-ci-audit-logs"\n'
+        + '   tags = {\n'
+        + '  Name = "tectonic-audit-logs"\n'
+        + '  ManagedBy="Tectonic"\n'
+        + '}\n'
+    )
+
+    broken_tf_asg = (
+        tf_clean
+        + '\n# [DEMO FAULT] New Auto-Scaling Group with malformed HCL & invalid min_size > max_size\n'
+        + 'resource "aws_autoscaling_group" "tectonic_web_asg" {\n'
+        + 'name="tectonic-web-asg"\n'
+        + '  min_size=5\n'
+        + '  max_size = 2\n'
+        + '  desired_capacity=3\n'
+        + '  vpc_zone_identifier = "subnet-0123456789abcdef0"\n'
+        + '}\n'
+    )
+
+    return [
+        {
+            "id": "compose_broken_redis",
+            "title": "Compose: Append Broken Redis Service (Scalar Port + Indentation)",
+            "target_file": "docker-compose.yml",
+            "fault_summary": "Adds a new redis-cache service with scalar ports: \"6379:6379\" and misaligned restart key. Fails docker-compose config and produces a clean green diff when Tectonic heals it.",
+            "base_code": compose_clean,
+            "broken_code": broken_compose_redis,
+            "pr_title": "[Demo Fault] Add redis-cache service to docker-compose.yml",
+        },
+        {
+            "id": "compose_broken_worker",
+            "title": "Compose: Append Broken Metrics Worker (Scalar Volume + YAML Indent)",
+            "target_file": "docker-compose.yml",
+            "fault_summary": "Adds a new metrics-worker service with a scalar volumes value and broken environment indentation.",
+            "base_code": compose_clean,
+            "broken_code": broken_compose_worker,
+            "pr_title": "[Demo Fault] Add metrics-worker service to docker-compose.yml",
+        },
+        {
+            "id": "tf_broken_s3_syntax",
+            "title": "Terraform: Append Malformed S3 Audit Bucket (Unclosed HCL Block)",
+            "target_file": "main.tf",
+            "fault_summary": "Adds an aws_s3_bucket resource with broken HCL indentation and a missing closing brace so terraform fmt -check immediately intercepts it.",
+            "base_code": tf_clean,
+            "broken_code": broken_tf_s3,
+            "pr_title": "[Demo Fault] Add tectonic_audit_logs S3 bucket to main.tf",
+        },
+        {
+            "id": "tf_broken_asg_block",
+            "title": "Terraform: Append Malformed ASG Resource (Formatting + Bounds Fault)",
+            "target_file": "main.tf",
+            "fault_summary": "Adds an aws_autoscaling_group block with broken HCL formatting, min_size > max_size, and scalar vpc_zone_identifier.",
+            "base_code": tf_clean,
+            "broken_code": broken_tf_asg,
+            "pr_title": "[Demo Fault] Add aws_autoscaling_group resource to main.tf",
+        },
+    ]
+
+
+class CreateFaultPRRequest(BaseModel):
+    target_file: str = "docker-compose.yml"
+    broken_code: str
+    pr_title: str = "[Demo Fault] Inject IaC fault for Tectonic CI/CD verification"
+    fault_summary: str = "Injected from Tectonic Operations Console to demonstrate pull_request self-healing CI/CD without touching main."
+
+
+class GitHubPRActionRequest(BaseModel):
+    pr_number: int
+    action: str  # "merge" | "close"
+    delete_branch: str | None = None
+
+
+class GitHubCleanupRequest(BaseModel):
+    pr_number: int | None = None
+    branch: str | None = None
+    close_all_demo: bool = False
+
+
+@api.get("/api/github/status")
+def github_status():
+    repo = _detect_github_repo()
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    configured = bool(token)
+    open_demo_prs: list[dict[str, Any]] = []
+    open_heal_prs: list[dict[str, Any]] = []
+    token_ok = False
+    error = ""
+
+    if configured:
+        try:
+            r = requests.get(
+                f"https://api.github.com/repos/{repo}/pulls",
+                params={"state": "open", "per_page": 20},
+                headers=_github_headers(),
+                timeout=10,
+            )
+            if r.ok:
+                token_ok = True
+                for pr in r.json():
+                    head_ref = (pr.get("head") or {}).get("ref", "")
+                    item = {
+                        "number": pr["number"],
+                        "title": pr["title"],
+                        "html_url": pr["html_url"],
+                        "branch": head_ref,
+                        "created_at": pr.get("created_at", ""),
+                        "state": pr.get("state", "open"),
+                    }
+                    if head_ref.startswith("demo/ci-fault-"):
+                        open_demo_prs.append(item)
+                    elif head_ref.startswith("tectonic/auto-heal-"):
+                        open_heal_prs.append(item)
+            else:
+                error = f"GitHub API {r.status_code}: {r.json().get('message', r.text[:160])}"
+        except Exception as exc:
+            error = f"GitHub unreachable: {exc}"
+
+    return {
+        "repo": repo,
+        "repo_url": f"https://github.com/{repo}",
+        "actions_url": f"https://github.com/{repo}/actions",
+        "token_configured": configured,
+        "token_ok": token_ok,
+        "error": error,
+        "open_demo_prs": open_demo_prs,
+        "open_heal_prs": open_heal_prs,
+    }
+
+
+@api.get("/api/github/presets")
+def github_fault_presets():
+    repo = _detect_github_repo()
+    compose_base, _, compose_src = _fetch_main_file(repo, "docker-compose.yml")
+    tf_base, _, tf_src = _fetch_main_file(repo, "main.tf")
+    return {
+        "repo": repo,
+        "sources": {"docker-compose.yml": compose_src, "main.tf": tf_src},
+        "presets": _build_ci_fault_presets(compose_base, tf_base),
+    }
+
+
+@api.post("/api/github/create-fault-pr")
+def create_github_fault_pr(req: CreateFaultPRRequest):
+    if req.target_file not in ("docker-compose.yml", "main.tf"):
+        raise HTTPException(
+            status_code=400,
+            detail="target_file must be 'docker-compose.yml' or 'main.tf' (root CI/CD targets).",
+        )
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    if not token:
+        raise HTTPException(
+            status_code=400,
+            detail="GITHUB_TOKEN is not configured in .env (needs contents:write and pull_requests:write).",
+        )
+
+    repo = _detect_github_repo()
+    headers = _github_headers()
+
+    # 1. Read main branch HEAD SHA
+    ref_resp = requests.get(
+        f"https://api.github.com/repos/{repo}/git/ref/heads/main",
+        headers=headers,
+        timeout=12,
+    )
+    if not ref_resp.ok:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed reading main ref ({ref_resp.status_code}): {ref_resp.text[:200]}",
+        )
+    main_sha = ref_resp.json()["object"]["sha"]
+
+    # 2. Fetch existing blob SHA of target file on main
+    _, file_sha, _ = _fetch_main_file(repo, req.target_file)
+    if not file_sha:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not read '{req.target_file}' blob SHA from {repo}@main.",
+        )
+
+    # 3. Create isolated demo branch (does NOT match test/* or feature/*, avoiding duplicate push triggers)
+    slug = "compose" if req.target_file == "docker-compose.yml" else "tf"
+    branch_name = f"demo/ci-fault-{slug}-{int(time.time())}"
+    create_ref = requests.post(
+        f"https://api.github.com/repos/{repo}/git/refs",
+        headers=headers,
+        json={"ref": f"refs/heads/{branch_name}", "sha": main_sha},
+        timeout=12,
+    )
+    if not create_ref.ok:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed creating branch {branch_name} ({create_ref.status_code}): {create_ref.text[:200]}",
+        )
+
+    # 4. Commit broken IaC file onto demo branch
+    encoded = base64.b64encode(req.broken_code.encode("utf-8")).decode("ascii")
+    put_file = requests.put(
+        f"https://api.github.com/repos/{repo}/contents/{req.target_file}",
+        headers=headers,
+        json={
+            "message": f"demo(ci): inject intentional fault in {req.target_file}",
+            "content": encoded,
+            "sha": file_sha,
+            "branch": branch_name,
+        },
+        timeout=12,
+    )
+    if not put_file.ok:
+        # Roll back branch if file commit failed
+        requests.delete(
+            f"https://api.github.com/repos/{repo}/git/refs/heads/{branch_name}",
+            headers=headers,
+            timeout=8,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed committing broken {req.target_file} ({put_file.status_code}): {put_file.text[:200]}",
+        )
+
+    # 5. Open Pull Request against main -> triggers pull_request workflow cleanly
+    pr_body = (
+        "### Tectonic Live CI/CD Self-Healing Demo\n\n"
+        f"- **Target File:** `{req.target_file}`\n"
+        f"- **Branch:** `{branch_name}` → `main` (keeps `main` clean)\n"
+        f"- **Injected Fault:** {req.fault_summary}\n\n"
+        "GitHub Actions (`Tectonic Autonomous Self-Healing CI/CD`) will intercept this broken PR, "
+        "fail the status check, run the 5-agent LangGraph engine in headless mode, and open a validated "
+        "Auto-Heal Pull Request automatically."
+    )
+    pr_resp = requests.post(
+        f"https://api.github.com/repos/{repo}/pulls",
+        headers=headers,
+        json={
+            "title": req.pr_title.strip() or f"[Demo Fault] Break {req.target_file}",
+            "head": branch_name,
+            "base": "main",
+            "body": pr_body,
+        },
+        timeout=12,
+    )
+    if not pr_resp.ok:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed opening PR ({pr_resp.status_code}): {pr_resp.text[:200]}",
+        )
+    pr = pr_resp.json()
+    return {
+        "repo": repo,
+        "pr_number": pr["number"],
+        "pr_url": pr["html_url"],
+        "pr_title": pr["title"],
+        "branch": branch_name,
+        "target_file": req.target_file,
+        "created_at": pr.get("created_at", datetime.now(timezone.utc).isoformat()),
+        "actions_url": f"https://github.com/{repo}/actions",
+    }
+
+
+@api.get("/api/github/pr-tracker")
+def github_pr_tracker(branch: str, pr_number: int, created_after: str = ""):
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="GITHUB_TOKEN is not configured.")
+    repo = _detect_github_repo()
+    headers = _github_headers()
+
+    pr_info: dict[str, Any] = {"number": pr_number, "state": "open", "html_url": f"https://github.com/{repo}/pull/{pr_number}"}
+    pr_r = requests.get(f"https://api.github.com/repos/{repo}/pulls/{pr_number}", headers=headers, timeout=10)
+    if pr_r.ok:
+        d = pr_r.json()
+        pr_info = {
+            "number": d["number"],
+            "title": d["title"],
+            "state": d["state"],
+            "merged": bool(d.get("merged")),
+            "html_url": d["html_url"],
+            "created_at": d.get("created_at", ""),
+        }
+        if not created_after:
+            created_after = d.get("created_at", "")
+
+    # Fetch workflow runs for the demo branch
+    run_info: dict[str, Any] | None = None
+    steps_info: list[dict[str, Any]] = []
+    runs_r = requests.get(
+        f"https://api.github.com/repos/{repo}/actions/runs",
+        params={"branch": branch, "per_page": 5},
+        headers=headers,
+        timeout=10,
+    )
+    if runs_r.ok:
+        runs = runs_r.json().get("workflow_runs") or []
+        if runs:
+            latest = runs[0]
+            run_info = {
+                "id": latest["id"],
+                "name": latest.get("name", "Tectonic Autonomous Self-Healing CI/CD"),
+                "event": latest.get("event", "pull_request"),
+                "status": latest.get("status", "queued"),
+                "conclusion": latest.get("conclusion"),
+                "html_url": latest.get("html_url", f"https://github.com/{repo}/actions"),
+                "created_at": latest.get("created_at", ""),
+                "updated_at": latest.get("updated_at", ""),
+            }
+            jobs_r = requests.get(
+                f"https://api.github.com/repos/{repo}/actions/runs/{latest['id']}/jobs",
+                headers=headers,
+                timeout=10,
+            )
+            if jobs_r.ok:
+                jobs = jobs_r.json().get("jobs") or []
+                if jobs:
+                    steps_info = [
+                        {
+                            "name": s.get("name", ""),
+                            "status": s.get("status", ""),
+                            "conclusion": s.get("conclusion"),
+                        }
+                        for s in (jobs[0].get("steps") or [])
+                    ]
+
+    # Look for any Auto-Heal PR opened after this demo PR was created
+    heal_pr: dict[str, Any] | None = None
+    pulls_r = requests.get(
+        f"https://api.github.com/repos/{repo}/pulls",
+        params={"state": "all", "sort": "created", "direction": "desc", "per_page": 12},
+        headers=headers,
+        timeout=10,
+    )
+    if pulls_r.ok:
+        for p in pulls_r.json():
+            head_ref = (p.get("head") or {}).get("ref", "")
+            p_created = p.get("created_at", "")
+            if head_ref.startswith("tectonic/auto-heal-") and (not created_after or p_created >= created_after):
+                heal_pr = {
+                    "number": p["number"],
+                    "title": p["title"],
+                    "state": p["state"],
+                    "merged": bool(p.get("merged_at")),
+                    "branch": head_ref,
+                    "html_url": p["html_url"],
+                    "created_at": p_created,
+                }
+                break
+
+    return {
+        "repo": repo,
+        "branch": branch,
+        "demo_pr": pr_info,
+        "workflow_run": run_info,
+        "workflow_steps": steps_info,
+        "heal_pr": heal_pr,
+    }
+
+
+@api.post("/api/github/pr-action")
+def github_pr_action_endpoint(req: GitHubPRActionRequest):
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="GITHUB_TOKEN is not configured.")
+    if req.action not in ("merge", "close"):
+        raise HTTPException(status_code=400, detail="action must be 'merge' or 'close'.")
+    repo = _detect_github_repo()
+    headers = _github_headers()
+    base_url = f"https://api.github.com/repos/{repo}/pulls/{req.pr_number}"
+
+    if req.action == "merge":
+        resp = requests.put(
+            f"{base_url}/merge",
+            headers=headers,
+            json={"merge_method": "squash", "commit_title": f"Tectonic auto-heal (#{req.pr_number})"},
+            timeout=15,
+        )
+    else:
+        resp = requests.patch(base_url, headers=headers, json={"state": "closed"}, timeout=15)
+
+    if not resp.ok:
+        raise HTTPException(
+            status_code=502,
+            detail=f"GitHub refused ({resp.status_code}): {resp.text[:200]}",
+        )
+
+    branch_deleted = False
+    if req.delete_branch and (
+        req.delete_branch.startswith("demo/ci-fault-") or req.delete_branch.startswith("tectonic/auto-heal-")
+    ):
+        del_r = requests.delete(
+            f"https://api.github.com/repos/{repo}/git/refs/heads/{req.delete_branch}",
+            headers=headers,
+            timeout=10,
+        )
+        branch_deleted = del_r.ok
+
+    return {
+        "ok": True,
+        "pr_number": req.pr_number,
+        "action": req.action,
+        "branch_deleted": branch_deleted,
+    }
+
+
+@api.post("/api/github/cleanup")
+def github_cleanup_demo_prs(req: GitHubCleanupRequest):
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="GITHUB_TOKEN is not configured.")
+    repo = _detect_github_repo()
+    headers = _github_headers()
+    closed_prs: list[int] = []
+    deleted_branches: list[str] = []
+
+    if req.close_all_demo:
+        r = requests.get(
+            f"https://api.github.com/repos/{repo}/pulls",
+            params={"state": "open", "per_page": 25},
+            headers=headers,
+            timeout=10,
+        )
+        if r.ok:
+            for pr in r.json():
+                head_ref = (pr.get("head") or {}).get("ref", "")
+                if head_ref.startswith("demo/ci-fault-"):
+                    c = requests.patch(
+                        f"https://api.github.com/repos/{repo}/pulls/{pr['number']}",
+                        headers=headers,
+                        json={"state": "closed"},
+                        timeout=10,
+                    )
+                    if c.ok:
+                        closed_prs.append(pr["number"])
+                    d = requests.delete(
+                        f"https://api.github.com/repos/{repo}/git/refs/heads/{head_ref}",
+                        headers=headers,
+                        timeout=10,
+                    )
+                    if d.ok:
+                        deleted_branches.append(head_ref)
+    else:
+        if req.pr_number:
+            c = requests.patch(
+                f"https://api.github.com/repos/{repo}/pulls/{req.pr_number}",
+                headers=headers,
+                json={"state": "closed"},
+                timeout=10,
+            )
+            if c.ok:
+                closed_prs.append(req.pr_number)
+        if req.branch and req.branch.startswith("demo/ci-fault-"):
+            d = requests.delete(
+                f"https://api.github.com/repos/{repo}/git/refs/heads/{req.branch}",
+                headers=headers,
+                timeout=10,
+            )
+            if d.ok:
+                deleted_branches.append(req.branch)
+
+    return {"ok": True, "closed_prs": closed_prs, "deleted_branches": deleted_branches}
 
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ def main():
     parser.add_argument("--file", required=True, help="Path to broken IaC file (e.g. docker-compose.yml or main.tf)")
     parser.add_argument("--error-file", help="Path to file containing stderr / CI failure logs")
     parser.add_argument("--error-log", help="Raw error string if not using a log file")
-    parser.add_argument("--model", default="groq:qwen/qwen3.8-27b", help="Model selector (default: groq:qwen/qwen3.8-27b for sub-second cloud inference)")
+    parser.add_argument("--model", default="groq:openai/gpt-oss-120b", help="Model selector (default: groq:openai/gpt-oss-120b for sub-second cloud inference)")
     parser.add_argument("--output-body", default="tectonic_pr_body.md", help="Where to output PR markdown description")
     parser.add_argument("--summary-json", default="tectonic_summary.json", help="Where to output the run summary used for notifications")
     

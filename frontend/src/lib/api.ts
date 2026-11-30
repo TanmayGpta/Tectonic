@@ -434,6 +434,85 @@ export const OFFLINE_EVAL_DATA: EvalDataset = {
   },
 };
 
+export interface GitHubPRSummary {
+  number: number;
+  title: string;
+  html_url: string;
+  branch: string;
+  created_at: string;
+  state: string;
+  merged?: boolean;
+}
+
+export interface GitHubStatusResponse {
+  repo: string;
+  repo_url: string;
+  actions_url: string;
+  token_configured: boolean;
+  token_ok: boolean;
+  error: string;
+  open_demo_prs: GitHubPRSummary[];
+  open_heal_prs: GitHubPRSummary[];
+}
+
+export interface GitHubFaultPreset {
+  id: string;
+  title: string;
+  target_file: "docker-compose.yml" | "main.tf";
+  fault_summary: string;
+  base_code: string;
+  broken_code: string;
+  pr_title: string;
+}
+
+export interface GitHubPresetsResponse {
+  repo: string;
+  sources: Record<string, string>;
+  presets: GitHubFaultPreset[];
+}
+
+export interface CreateFaultPRResponse {
+  repo: string;
+  pr_number: number;
+  pr_url: string;
+  pr_title: string;
+  branch: string;
+  target_file: string;
+  created_at: string;
+  actions_url: string;
+}
+
+export interface GitHubWorkflowStep {
+  name: string;
+  status: string;
+  conclusion: string | null;
+}
+
+export interface GitHubPRTrackerResponse {
+  repo: string;
+  branch: string;
+  demo_pr: {
+    number: number;
+    title?: string;
+    state: string;
+    merged?: boolean;
+    html_url: string;
+    created_at?: string;
+  };
+  workflow_run: {
+    id: number;
+    name: string;
+    event: string;
+    status: string;
+    conclusion: string | null;
+    html_url: string;
+    created_at: string;
+    updated_at: string;
+  } | null;
+  workflow_steps: GitHubWorkflowStep[];
+  heal_pr: GitHubPRSummary | null;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,

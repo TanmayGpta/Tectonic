@@ -6,6 +6,7 @@ import {
   BarChart3,
   BookOpen,
   ExternalLink,
+  GitPullRequest,
   Layers,
   Wrench,
 } from "lucide-react";
@@ -14,8 +15,9 @@ import { RepairStudio } from "./RepairStudio";
 import { LiveOpsStudio } from "./LiveOpsStudio";
 import { RagStudio } from "./RagStudio";
 import { EvaluationStudio } from "./EvaluationStudio";
+import { CiCdStudio } from "./CiCdStudio";
 
-type StudioTab = "repair" | "ops" | "rag" | "eval";
+type StudioTab = "repair" | "ops" | "cicd" | "rag" | "eval";
 
 const STUDIOS: Array<{
   id: StudioTab;
@@ -34,6 +36,12 @@ const STUDIOS: Array<{
     label: "Auto-Scaling",
     icon: Activity,
     activeClass: "bg-selected text-info border border-info/35 shadow-md",
+  },
+  {
+    id: "cicd",
+    label: "CI/CD PR",
+    icon: GitPullRequest,
+    activeClass: "bg-selected text-warning-fg border border-warning/40 shadow-md",
   },
   {
     id: "rag",
@@ -138,6 +146,7 @@ export function TectonicShell() {
       <main className="flex-1 max-w-[1400px] w-full mx-auto px-3 sm:px-6 py-6">
         {tab === "repair" && <RepairStudio />}
         {tab === "ops" && <LiveOpsStudio />}
+        {tab === "cicd" && <CiCdStudio />}
         {tab === "rag" && <RagStudio />}
         {tab === "eval" && <EvaluationStudio />}
       </main>

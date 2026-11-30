@@ -210,3 +210,104 @@ def test_api_graph_analyze_endpoint():
     assert data["slicing_applied"] is True
     assert data["tokens_saved"] > 100
     assert len(data["edges"]) >= 4
+
+
+def test_github_presets_and_fault_pr_validation(monkeypatch):
+    client = TestClient(api_server.api)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    r_status = client.get("/api/github/status")
+    assert r_status.status_code == 200
+    st = r_status.json()
+    assert st["token_configured"] is False
+    assert "/" in st["repo"]
+
+    r_presets = client.get("/api/github/presets")
+    assert r_presets.status_code == 200
+    presets = r_presets.json()["presets"]
+    assert len(presets) >= 4
+    targets = {p["target_file"] for p in presets}
+    assert targets == {"docker-compose.yml", "main.tf"}
+    for p in presets:
+        assert len(p["broken_code"]) > len(p["base_code"])
+
+    r_bad = client.post(
+        "/api/github/create-fault-pr",
+        json={"target_file": "README.md", "broken_code": "bad"},
+    )
+    assert r_bad.status_code == 400
+
+    r_no_token = client.post(
+        "/api/github/create-fault-pr",
+        json={"target_file": "docker-compose.yml", "broken_code": "version: '3.8'\n"},
+    )
+    assert r_no_token.status_code == 400
+
+
+def test_github_create_fault_pr_mocked(monkeypatch):
+    client = TestClient(api_server.api)
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_test_token_123")
+    monkeypatch.setenv("GITHUB_REPO", "TanmayGpta/Tectonic")
+
+    class FakeResp:
+        def __init__(self, data, ok=True, status_code=200):
+            self._data = data
+            self.ok = ok
+            self.status_code = status_code
+            self.text = str(data)
+
+        def json(self):
+            return self._data
+
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(("GET", url))
+        if url.endswith("/git/ref/heads/main"):
+            return FakeResp({"object": {"sha": "abc123main"}})
+        if "/contents/docker-compose.yml" in url:
+            import base64
+
+            raw = base64.b64encode(b"version: '3.8'\nservices:\n  app:\n    image: nginx\n").decode()
+            return FakeResp({"content": raw, "sha": "blobsha999"})
+        return FakeResp({})
+
+    def fake_post(url, **kwargs):
+        calls.append(("POST", url, kwargs.get("json")))
+        if url.endswith("/git/refs"):
+            return FakeResp({"ref": kwargs["json"]["ref"]}, status_code=201)
+        if url.endswith("/pulls"):
+            return FakeResp(
+                {
+                    "number": 42,
+                    "html_url": "https://github.com/TanmayGpta/Tectonic/pull/42",
+                    "title": kwargs["json"]["title"],
+                    "created_at": "2026-11-30T13:00:00Z",
+                },
+                status_code=201,
+            )
+        return FakeResp({})
+
+    def fake_put(url, **kwargs):
+        calls.append(("PUT", url))
+        return FakeResp({"commit": {"sha": "newcommit"}}, status_code=200)
+
+    monkeypatch.setattr(api_server.requests, "get", fake_get)
+    monkeypatch.setattr(api_server.requests, "post", fake_post)
+    monkeypatch.setattr(api_server.requests, "put", fake_put)
+
+    r = client.post(
+        "/api/github/create-fault-pr",
+        json={
+            "target_file": "docker-compose.yml",
+            "broken_code": "version: '3.8'\nservices:\n  redis:\n    ports: \"6379:6379\"\n",
+            "pr_title": "[Demo Fault] Break compose",
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["pr_number"] == 42
+    assert data["branch"].startswith("demo/ci-fault-compose-")
+    # Branch must NOT match test/* or feature/* so push trigger doesn't double-fire Actions
+    assert not data["branch"].startswith("test/")
+    assert not data["branch"].startswith("feature/")

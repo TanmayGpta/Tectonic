@@ -121,44 +121,62 @@ def _call_provider(prompt: str, model_choice: str = "ollama:qwen2.5-coder:3b", i
     
     if selected.startswith("groq:"):
         model_name = selected.replace("groq:", "").strip()
-        groq_key = os.getenv("GROQ_API_KEY", "")
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
         if not groq_key:
             raise ValueError("GROQ_API_KEY environment variable is not configured.")
-            
+
         headers = {
             "Authorization": f"Bearer {groq_key}",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "Tectonic-AIOps/2.0",
         }
         system_role = (
             "You are a DevOps Security Gatekeeper. Respond ONLY in valid JSON format."
             if is_json else
             "You are an elite Site Reliability Engineer and IaC compiler expert. Respond ONLY with raw code without markdown formatting."
         )
-        payload = {
-            "model": model_name,
-            "messages": [
-                {"role": "system", "content": system_role},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": temperature
-        }
-        if is_json:
-            payload["response_format"] = {"type": "json_object"}
-            
-        for attempt in range(2):
-            try:
-                res = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=40)
-                if res.status_code == 429 and attempt == 0:
-                    time.sleep(2.5)
-                    continue
-                res.raise_for_status()
-                return res.json()["choices"][0]["message"]["content"].strip()
-            except requests.exceptions.RequestException as e:
-                if os.getenv("NVIDIA_API_KEY"):
-                    print("⚠️ [LLM Engine]: Groq request issue. Seamlessly failing over to NVIDIA NIM...")
-                    return _call_provider(prompt, model_choice="nvidia:meta/llama-3.2-11b-vision-instruct", is_json=is_json, temperature=temperature)
-                if attempt == 1:
-                    raise
+        candidate_models = [model_name]
+        for fb in ("openai/gpt-oss-120b", "llama-3.3-70b-versatile"):
+            if fb not in candidate_models:
+                candidate_models.append(fb)
+
+        last_err = None
+        for cand in candidate_models:
+            payload = {
+                "model": cand,
+                "messages": [
+                    {"role": "system", "content": system_role},
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature,
+            }
+            if is_json:
+                payload["response_format"] = {"type": "json_object"}
+
+            for attempt in range(2):
+                try:
+                    res = requests.post(
+                        "https://api.groq.com/openai/v1/chat/completions",
+                        headers=headers,
+                        json=payload,
+                        timeout=40,
+                    )
+                    if res.status_code == 429 and attempt == 0:
+                        time.sleep(2.5)
+                        continue
+                    if not res.ok:
+                        print(f"⚠️ [LLM Engine]: Groq ({cand}) HTTP {res.status_code}: {res.text[:300]}")
+                    res.raise_for_status()
+                    return res.json()["choices"][0]["message"]["content"].strip()
+                except requests.exceptions.RequestException as e:
+                    last_err = e
+                    break
+
+        if os.getenv("NVIDIA_API_KEY"):
+            print("⚠️ [LLM Engine]: Groq models unavailable. Seamlessly failing over to NVIDIA NIM...")
+            return _call_provider(prompt, model_choice="nvidia:meta/llama-3.2-11b-vision-instruct", is_json=is_json, temperature=temperature)
+        raise last_err
 
     elif selected.startswith("freellmapi:"):
         model_name = selected.replace("freellmapi:", "").strip() or os.getenv("FREELLMAPI_MODEL", "auto")
@@ -292,7 +310,12 @@ def query_chat_llm(
                 raise ValueError("GROQ_API_KEY is not set in .env.")
             res = requests.post(
                 "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {groq_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": "Tectonic-AIOps/2.0",
+                },
                 json={
                     "model": model_name,
                     "messages": [

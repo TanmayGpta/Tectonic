@@ -71,7 +71,7 @@ jobs:
           if ! python cli_remediate.py \
             --file docker-compose.yml \
             --error-file compose_error.log \
-            --model "groq:qwen/qwen3.8-27b" \
+            --model "groq:openai/gpt-oss-120b" \
             --output-body tectonic_pr_body.md; then
             python -m notifier.telegram escalate --file docker-compose.yml --run-url "$RUN_URL"
             exit 1
@@ -126,7 +126,7 @@ jobs:
           if ! python cli_remediate.py \
             --file main.tf \
             --error-file tf_error.log \
-            --model "groq:qwen/qwen3.8-27b" \
+            --model "groq:openai/gpt-oss-120b" \
             --output-body tectonic_pr_body.md; then
             python -m notifier.telegram escalate --file main.tf --run-url "$RUN_URL"
             exit 1
