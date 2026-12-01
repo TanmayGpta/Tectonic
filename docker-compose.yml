@@ -20,9 +20,9 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # [DEMO FAULT] New cache service with invalid scalar port & misaligned restart key
   redis-cache:
     image: redis:7-alpine
     container_name: tectonic-redis-cache
-    ports: "6379:6379"
-      restart: unless-stopped
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
