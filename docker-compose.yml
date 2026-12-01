@@ -19,3 +19,12 @@ services:
     # Allow the container to communicate with Ollama running on the Windows host
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  # [DEMO FAULT] New worker service with broken YAML mapping & scalar volume
+  metrics-worker:
+    image: python:3.11-slim
+    ports:
+      - 9095:9095
+    volumes: ./logs:/var/log/tectonic
+      environment:
+      - WORKER_MODE=async
