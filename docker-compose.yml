@@ -8,21 +8,14 @@ services:
     ports:
       - "8502:8502"
     volumes:
-      # Mount the local codebase for live-reloading during development
       - .:/app
-      
-      # CRITICAL: Mount the Docker socket!
-      # This is "Docker-out-of-Docker". It allows the Tectonic container to command 
-      # the Host machine's Docker Engine to spin up the Sandbox containers.
       - /var/run/docker.sock:/var/run/docker.sock
-    
-    # Allow the container to communicate with Ollama running on the Windows host
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
-  # [DEMO FAULT] New cache service with invalid scalar port & misaligned restart key
   redis-cache:
     image: redis:7-alpine
     container_name: tectonic-redis-cache
-    ports: "6379:6379"
-      restart: unless-stopped
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
