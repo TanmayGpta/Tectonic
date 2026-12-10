@@ -6,12 +6,10 @@ import {
   CheckCircle2,
   GitPullRequest,
   Loader2,
-  Maximize2,
   Play,
   ShieldAlert,
   Terminal,
   Wrench,
-  X,
   XCircle,
 } from "lucide-react";
 import {
@@ -153,9 +151,7 @@ export function RepairStudio() {
   const [result, setResult] = useState<RemediateResponse | null>(null);
   const [sandboxImage, setSandboxImage] = useState("docker/compose:1.29.2");
   const [terminalLines, setTerminalLines] = useState<TerminalLine[]>([]);
-  const [animatedModalLines, setAnimatedModalLines] = useState<TerminalLine[]>([]);
   const [autoCmdAnimating, setAutoCmdAnimating] = useState(false);
-  const [cmdModalOpen, setCmdModalOpen] = useState(false);
   const [graphMetrics, setGraphMetrics] = useState<GraphSliceMetrics | null>(null);
   const [graphHops, setGraphHops] = useState<number>(99);
   const [graphPhase, setGraphPhase] = useState<GraphVisualPhase>("idle");
@@ -194,7 +190,6 @@ export function RepairStudio() {
     setResult(null);
     setNodes(INITIAL_NODES);
     setTerminalLines([]);
-    setAnimatedModalLines([]);
     setPrStatus(null);
     setSandboxImage(
       p.target_file.endsWith(".tf") ? "hashicorp/terraform:latest" : "docker/compose:1.29.2"
@@ -208,22 +203,17 @@ export function RepairStudio() {
     setNodes((prev) => prev.map((n) => (n.node === name ? { ...n, ...patch } : n)));
   }
 
-  async function animateCmdPopup(image: string, incomingLines: TerminalLine[]) {
+  async function animateInlineTerminal(image: string, incomingLines: TerminalLine[]) {
     setSandboxImage(image);
-    setAnimatedModalLines([]);
     setAutoCmdAnimating(true);
-    setCmdModalOpen(true);
 
     for (let i = 0; i < incomingLines.length; i++) {
       const nextLine = incomingLines[i];
-      setAnimatedModalLines((prev) => [...prev, nextLine]);
       setTerminalLines((prev) => [...prev, nextLine]);
-      await sleep(210);
+      await sleep(180);
     }
 
-    await sleep(1100);
     setAutoCmdAnimating(false);
-    setCmdModalOpen(false);
   }
 
   async function runStreamingRepair() {
@@ -232,7 +222,6 @@ export function RepairStudio() {
     setPrStatus(null);
     setResult(null);
     setTerminalLines([]);
-    setAnimatedModalLines([]);
     setNodes(INITIAL_NODES.map((n) => ({ ...n, status: "idle", duration_ms: undefined })));
     setGraphPhase("idle");
     // Reset graph to neutral Full topology so fault localization -> pruning -> healed animates cleanly
@@ -289,8 +278,8 @@ export function RepairStudio() {
             setGraphMetrics(payload);
             setGraphPhase("sliced");
           } else if (evType === "terminal") {
-            // Auto-open the Streamlit-style animated CMD popup during Sandbox execution
-            await animateCmdPopup(payload.image, payload.lines || []);
+            // Stream live Docker Sandbox verification output directly into the right-hand terminal panel
+            await animateInlineTerminal(payload.image, payload.lines || []);
           } else if (evType === "node_done") {
             // Ensure each stage visibly animates for ~1.9-2.0s so pipeline progression feels clear
             const started = stageStartTs[payload.node] || Date.now();
@@ -355,8 +344,6 @@ export function RepairStudio() {
     }
   }
 
-  const modalLinesToShow = autoCmdAnimating ? animatedModalLines : terminalLines;
-
   return (
     <div className="space-y-5">
       {/* Control & Preset Header */}
@@ -367,7 +354,7 @@ export function RepairStudio() {
               5-Agent LangGraph IaC Self-Healing Pipeline
             </h2>
             <p className="text-xs text-fg-muted">
-              Sequential node-by-node streaming with auto-opening ephemeral Docker Sandbox CMD terminal.
+              Sequential node-by-node streaming with live ephemeral Docker Sandbox verification.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -552,7 +539,7 @@ export function RepairStudio() {
           </div>
         </div>
 
-        {/* Right Side: Docked CMD Sandbox Record + Diff */}
+        {/* Right Side: Live Docked Sandbox Terminal + Diff */}
         <div className="space-y-4">
           <div className="rounded-panel border border-[#333333] bg-[#0c0c0c] overflow-hidden shadow-lg">
             <div className="bg-[#1f1f1f] px-3.5 py-2 flex items-center justify-between border-b border-[#333333]">
@@ -560,25 +547,29 @@ export function RepairStudio() {
                 <span className="bg-[#0078d7] text-white px-1.5 py-0.5 rounded-sm text-[10px] font-bold">
                   C:\
                 </span>
-                <span>Command Prompt - [{sandboxImage}]</span>
+                <span>Sandbox Terminal - [{sandboxImage}]</span>
               </div>
-              <button
-                onClick={() => setCmdModalOpen(true)}
-                className="flex items-center gap-1 text-[11px] font-mono text-fg-muted hover:text-white cursor-pointer"
-              >
-                <Maximize2 className="w-3 h-3" /> Enlarge Terminal Window
-              </button>
+              {autoCmdAnimating && (
+                <span className="text-[11px] font-mono text-[#00ff66] animate-pulse">
+                  ● Executing...
+                </span>
+              )}
             </div>
-            <div className="p-3.5 font-mono text-xs leading-relaxed min-h-[140px] max-h-[220px] overflow-y-auto space-y-1">
+            <div className="p-3.5 font-mono text-xs leading-relaxed min-h-[140px] max-h-[260px] overflow-y-auto space-y-1">
               {terminalLines.length > 0 ? (
-                terminalLines.map((line, idx) => (
-                  <div key={idx} style={{ color: line.color }} className="break-all">
-                    {line.text}
-                  </div>
-                ))
+                <>
+                  {terminalLines.map((line, idx) => (
+                    <div key={idx} style={{ color: line.color }} className="break-all">
+                      {line.text}
+                    </div>
+                  ))}
+                  {autoCmdAnimating && (
+                    <div className="text-[#00ff66] font-bold animate-pulse">_</div>
+                  )}
+                </>
               ) : (
                 <div className="text-fg-subtle">
-                  C:\Tectonic\sandbox&gt; Click &quot;Run Closed-Loop Repair&quot; to launch the live CMD sandbox popup...
+                  C:\Tectonic\sandbox&gt; Click &quot;Run Closed-Loop Repair&quot; to stream live sandbox verification here...
                 </div>
               )}
             </div>
@@ -634,50 +625,6 @@ export function RepairStudio() {
           </div>
           <div className="pt-1">
             <XaiMarkdownReport content={result.explanation} />
-          </div>
-        </div>
-      )}
-
-      {/* Auto-Opening Animated CMD Sandbox Terminal Popup (matches Streamlit presentation mode) */}
-      {cmdModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-4xl rounded-panel border border-[#444444] bg-[#0c0c0c] overflow-hidden shadow-2xl">
-            <div className="bg-[#1f1f1f] px-4 py-2.5 flex items-center justify-between border-b border-[#333333]">
-              <div className="flex items-center gap-2 text-xs font-mono text-white">
-                <span className="bg-[#0078d7] text-white px-1.5 py-0.5 rounded-sm text-[10px] font-bold">
-                  C:\
-                </span>
-                <span>
-                  Command Prompt - [Ephemeral Sandbox: {sandboxImage}] — {targetFile}
-                </span>
-              </div>
-              <div className="flex items-center gap-3 text-fg-muted">
-                <span className="text-xs">─</span>
-                <span className="text-xs">□</span>
-                <button
-                  onClick={() => setCmdModalOpen(false)}
-                  className="text-danger-fg hover:text-white cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="p-5 font-mono text-[13px] leading-relaxed min-h-[260px] max-h-[68vh] overflow-y-auto space-y-1.5 bg-[#0c0c0c]">
-              {modalLinesToShow.length > 0 ? (
-                modalLinesToShow.map((line, idx) => (
-                  <div key={idx} style={{ color: line.color }} className="break-all">
-                    {line.text}
-                  </div>
-                ))
-              ) : (
-                <div className="text-fg-subtle">
-                  C:\Tectonic\sandbox&gt; Initializing ephemeral container...
-                </div>
-              )}
-              {autoCmdAnimating && (
-                <div className="text-[#00ff66] font-bold animate-pulse">_</div>
-              )}
-            </div>
           </div>
         </div>
       )}

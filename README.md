@@ -1,10 +1,11 @@
-<!-- docker compose -f monitoring/docker-compose.yml up -d
+<!-- docker compose -p tectonic-scaling -f scaling/docker-compose.yml up -d
 
-./.venv/bin/python3 -m notifier.telegram_bot
+docker compose -f monitoring/docker-compose.yml up -d --build
 
-./.venv/bin/streamlit run dashboard.py
+pkill -f api_server.py; setsid .venv/bin/python -u api_server.py < /dev/null > .tectonic_run/api.log 2>&1 &
 
-./.venv/bin/python3 seed_metrics.py 
+pkill -f scaling/autoscaler.py; setsid .venv/bin/python -u scaling/autoscaler.py < /dev/null > .tectonic_run/autoscaler.log 2>&1 &
+
 ./start_tectonic.sh -->
 # Tectonic: Autonomous Infrastructure-as-Code (IaC) Auto-Remediation Engine
 

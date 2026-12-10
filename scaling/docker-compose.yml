@@ -31,8 +31,17 @@ services:
     restart: unless-stopped
     networks:
       - scaling-net
-
+  live-demo-service:
+      image: nginx:1.27-alpine
+      container_name: tectonic-live-demo
+      ports:
+        - "8099:80"
+      networks:
+      - scaling-net
+      
 networks:
   scaling-net:
     name: tectonic-scaling-net
     driver: bridge
+
+  
